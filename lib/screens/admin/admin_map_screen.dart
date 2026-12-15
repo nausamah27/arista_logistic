@@ -4,6 +4,19 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 import '../../models/app_models.dart';
+import '../../services/routing_service.dart';
+
+class _CachedDriverRoute {
+  final LatLng start;
+  final LatLng destination;
+  final RouteResult route;
+
+  const _CachedDriverRoute({
+    required this.start,
+    required this.destination,
+    required this.route,
+  });
+}
 
 class AdminMapScreen extends StatefulWidget {
   final bool readOnlyMode;
@@ -19,7 +32,13 @@ class AdminMapScreen extends StatefulWidget {
 
 class _AdminMapScreenState extends State<AdminMapScreen> {
   final MapController _mapController = MapController();
+  final Distance _distanceCalc = const Distance();
+
   double _currentZoom = 12.0;
+  String? _selectedDriverUid;
+
+  final Map<String, _CachedDriverRoute> _routeCache = {};
+  final Set<String> _fetchingDriverIds = {};
 
   static const LatLng _defaultCenter = LatLng(-6.200000, 106.816666);
 
@@ -50,13 +69,54 @@ class _AdminMapScreenState extends State<AdminMapScreen> {
     return '$formatted (${diff.inHours} jam lalu)';
   }
 
-  void _focusOn(LatLng point, {double zoom = 15.0}) {
-    setState(() => _currentZoom = zoom);
+  void _ensureRoutesFetched(List<ActiveDriverModel> drivers) {
+    for (final driver in drivers) {
+      if (!driver.hasDestination) continue;
+      final start = LatLng(driver.latitude, driver.longitude);
+      final dest = LatLng(driver.destinationLat!, driver.destinationLng!);
+
+      final cached = _routeCache[driver.driverUid];
+      final bool needsRefresh;
+      if (cached == null) {
+        needsRefresh = true;
+      } else {
+        final movedStart =
+            _distanceCalc.as(LengthUnit.Meter, cached.start, start);
+        final movedDest =
+            _distanceCalc.as(LengthUnit.Meter, cached.destination, dest);
+        needsRefresh = movedStart > 100 || movedDest > 20;
+      }
+
+      if (needsRefresh && !_fetchingDriverIds.contains(driver.driverUid)) {
+        _fetchingDriverIds.add(driver.driverUid);
+        RoutingService.fetchRoute(start, dest).then((routeResult) {
+          _fetchingDriverIds.remove(driver.driverUid);
+          if (!mounted) return;
+          setState(() {
+            _routeCache[driver.driverUid] = _CachedDriverRoute(
+              start: start,
+              destination: dest,
+              route: routeResult,
+            );
+          });
+        });
+      }
+    }
+  }
+
+  void _focusOn(LatLng point, {double zoom = 15.0, String? driverUid}) {
+    setState(() {
+      _currentZoom = zoom;
+      if (driverUid != null) {
+        _selectedDriverUid = driverUid;
+      }
+    });
     _mapController.move(point, zoom);
   }
 
   void _showDriverBottomSheet(ActiveDriverModel driver) {
     final badgeColor = _markerColor(driver);
+    final cachedRoute = _routeCache[driver.driverUid]?.route;
 
     showModalBottomSheet<void>(
       context: context,
@@ -144,6 +204,36 @@ class _AdminMapScreenState extends State<AdminMapScreen> {
                 value: driver.projectName,
               ),
               const SizedBox(height: 8),
+              if (cachedRoute != null) ...[
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.blue.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.route_rounded,
+                          color: Colors.blue.shade700, size: 20),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Sisa Jarak: ${cachedRoute.distanceKm.toStringAsFixed(1)} km • '
+                          'Estimasi Tiba: ${cachedRoute.durationMinutes} menit'
+                          '${cachedRoute.isFallback ? " (Garis lurus)" : ""}',
+                          style: TextStyle(
+                            color: Colors.blue.shade900,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
               _SheetInfoRow(
                 icon: Icons.access_time_rounded,
                 label: 'Update GPS Terakhir',
@@ -152,7 +242,7 @@ class _AdminMapScreenState extends State<AdminMapScreen> {
               const SizedBox(height: 8),
               _SheetInfoRow(
                 icon: Icons.location_on_outlined,
-                label: 'Koordinat',
+                label: 'Koordinat Armada',
                 value:
                     '${driver.latitude.toStringAsFixed(6)}, ${driver.longitude.toStringAsFixed(6)}',
               ),
@@ -179,7 +269,11 @@ class _AdminMapScreenState extends State<AdminMapScreen> {
               ElevatedButton.icon(
                 onPressed: () {
                   Navigator.pop(sheetContext);
-                  _focusOn(LatLng(driver.latitude, driver.longitude), zoom: 16);
+                  _focusOn(
+                    LatLng(driver.latitude, driver.longitude),
+                    zoom: 16,
+                    driverUid: driver.driverUid,
+                  );
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF1E3A5F),
@@ -226,7 +320,79 @@ class _AdminMapScreenState extends State<AdminMapScreen> {
             .whereType<ActiveDriverModel>()
             .toList();
 
-        final markers = drivers.map((driver) {
+        if (drivers.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              _ensureRoutesFetched(drivers);
+            }
+          });
+        }
+
+        final ActiveDriverModel? focusedDriver = drivers.isEmpty
+            ? null
+            : drivers.firstWhere(
+                (d) => d.driverUid == _selectedDriverUid,
+                orElse: () => drivers.first,
+              );
+        final RouteResult? focusedRoute = focusedDriver != null
+            ? _routeCache[focusedDriver.driverUid]?.route
+            : null;
+
+        final List<Polyline> polylines = [];
+        final List<Marker> destinationMarkers = [];
+
+        for (final driver in drivers) {
+          if (!driver.hasDestination) continue;
+          final destPoint =
+              LatLng(driver.destinationLat!, driver.destinationLng!);
+
+          final cached = _routeCache[driver.driverUid]?.route;
+          if (cached != null) {
+            polylines.add(
+              Polyline(
+                points: cached.points,
+                color: Colors.blue.shade700,
+                strokeWidth: 4.5,
+                pattern: cached.isFallback
+                    ? StrokePattern.dashed(segments: const [12.0, 8.0])
+                    : const StrokePattern.solid(),
+              ),
+            );
+          }
+
+          destinationMarkers.add(
+            Marker(
+              point: destPoint,
+              width: 44,
+              height: 44,
+              alignment: Alignment.topCenter,
+              child: Tooltip(
+                message: 'Tujuan: ${driver.projectName}',
+                child: Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.shade700,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 2),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.25),
+                        blurRadius: 4,
+                      ),
+                    ],
+                  ),
+                  child: const Icon(
+                    Icons.flag_rounded,
+                    color: Colors.white,
+                    size: 18,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        final driverMarkers = drivers.map((driver) {
           final color = _markerColor(driver);
           return Marker(
             point: LatLng(driver.latitude, driver.longitude),
@@ -234,7 +400,10 @@ class _AdminMapScreenState extends State<AdminMapScreen> {
             height: 74,
             alignment: Alignment.topCenter,
             child: GestureDetector(
-              onTap: () => _showDriverBottomSheet(driver),
+              onTap: () {
+                setState(() => _selectedDriverUid = driver.driverUid);
+                _showDriverBottomSheet(driver);
+              },
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -311,11 +480,14 @@ class _AdminMapScreenState extends State<AdminMapScreen> {
                       'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                   userAgentPackageName: 'com.arista.material_tracker',
                 ),
-                MarkerLayer(markers: markers),
+                if (polylines.isNotEmpty) PolylineLayer(polylines: polylines),
+                MarkerLayer(
+                  markers: [...destinationMarkers, ...driverMarkers],
+                ),
               ],
             ),
 
-            // Header Status + Legenda Warna Pin
+            // Header Status + Legenda Warna Pin + Badge ETA Rute Terfokus
             Positioned(
               top: 10,
               left: 10,
@@ -391,8 +563,49 @@ class _AdminMapScreenState extends State<AdminMapScreen> {
                                 color: Colors.red.shade700,
                                 label: 'Kendala',
                               ),
+                              _LegendDot(
+                                color: Colors.blue.shade700,
+                                label: 'Tujuan & Rute',
+                              ),
                             ],
                           ),
+                          if (focusedDriver != null && focusedRoute != null) ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.blue.shade50,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: Colors.blue.shade200),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.route_rounded,
+                                    size: 16,
+                                    color: Colors.blue.shade800,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      '${focusedDriver.plateNumber}: '
+                                      'Sisa Jarak ${focusedRoute.distanceKm.toStringAsFixed(1)} km • '
+                                      'ETA ${focusedRoute.durationMinutes} mnt'
+                                      '${focusedRoute.isFallback ? " (Fallback)" : ""}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.blue.shade900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -421,6 +634,7 @@ class _AdminMapScreenState extends State<AdminMapScreen> {
                             onPressed: () => _focusOn(
                               LatLng(driver.latitude, driver.longitude),
                               zoom: 15.5,
+                              driverUid: driver.driverUid,
                             ),
                           );
                         },

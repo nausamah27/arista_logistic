@@ -1,6 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
+import 'package:latlong2/latlong.dart';
 import '../../models/app_models.dart';
 
 class _MaterialFieldControllers {
@@ -35,12 +38,17 @@ class _CreateDeliveryScreenState extends State<CreateDeliveryScreen> {
   final _recipientPhoneController = TextEditingController();
   final _notesController = TextEditingController();
 
+  final MapController _pickerMapController = MapController();
+  double _pickerZoom = 13.0;
+  LatLng _selectedDestination = const LatLng(-6.200000, 106.816666);
+
   final List<_MaterialFieldControllers> _materialRows = [
     _MaterialFieldControllers(),
   ];
 
   String? _selectedDriverUid;
   bool _isSaving = false;
+  bool _isLocating = false;
 
   @override
   void dispose() {
@@ -67,6 +75,58 @@ class _CreateDeliveryScreenState extends State<CreateDeliveryScreen> {
       final removed = _materialRows.removeAt(index);
       removed.dispose();
     });
+  }
+
+  Future<void> _centerPickerToCurrentLocation() async {
+    setState(() => _isLocating = true);
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('GPS perangkat mati.')),
+          );
+        }
+        return;
+      }
+
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.denied ||
+          perm == LocationPermission.deniedForever) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Izin lokasi ditolak.')),
+          );
+        }
+        return;
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
+      );
+      final target = LatLng(pos.latitude, pos.longitude);
+      if (!mounted) return;
+      setState(() {
+        _selectedDestination = target;
+        _pickerZoom = 15.0;
+      });
+      _pickerMapController.move(target, 15.0);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mengambil lokasi saat ini: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLocating = false);
+      }
+    }
   }
 
   Future<void> _submitDelivery(List<AppUser> drivers) async {
@@ -100,8 +160,7 @@ class _CreateDeliveryScreenState extends State<CreateDeliveryScreen> {
 
     try {
       final now = DateTime.now();
-      final code =
-          'SJ-${DateFormat('yyyyMMdd-HHmmss').format(now)}';
+      final code = 'SJ-${DateFormat('yyyyMMdd-HHmmss').format(now)}';
 
       await FirebaseFirestore.instance.collection('deliveries').add({
         'deliveryCode': code,
@@ -111,6 +170,8 @@ class _CreateDeliveryScreenState extends State<CreateDeliveryScreen> {
         'vehicleType': selectedDriver.vehicleType,
         'projectName': _projectNameController.text.trim(),
         'projectAddress': _projectAddressController.text.trim(),
+        'destinationLat': _selectedDestination.latitude,
+        'destinationLng': _selectedDestination.longitude,
         'materials': materials,
         'recipientName': _recipientNameController.text.trim(),
         'recipientPhone': _recipientPhoneController.text.trim(),
@@ -141,7 +202,8 @@ class _CreateDeliveryScreenState extends State<CreateDeliveryScreen> {
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Surat jalan $code berhasil dibuat & dikirim ke Driver!'),
+          content:
+              Text('Surat jalan $code berhasil dibuat & dikirim ke Driver!'),
           backgroundColor: Colors.green.shade700,
         ),
       );
@@ -334,6 +396,181 @@ class _CreateDeliveryScreenState extends State<CreateDeliveryScreen> {
                 ),
                 const SizedBox(height: 12),
 
+                // Map Picker Mini untuk Titik Lokasi Proyek Tujuan
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                '3. Titik Lokasi Proyek (Map Picker)',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF1E3A5F),
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: _isLocating
+                                  ? null
+                                  : _centerPickerToCurrentLocation,
+                              icon: _isLocating
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.my_location_rounded,
+                                      size: 16),
+                              label: const Text(
+                                'Lokasi Saya',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Text(
+                          'Ketuk atau geser peta lalu ketuk titik lokasi tujuan pengiriman untuk estimasi rute & ETA.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey.shade600,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          height: 240,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: Stack(
+                              children: [
+                                FlutterMap(
+                                  mapController: _pickerMapController,
+                                  options: MapOptions(
+                                    initialCenter: _selectedDestination,
+                                    initialZoom: _pickerZoom,
+                                    onTap: (tapPosition, point) {
+                                      setState(() {
+                                        _selectedDestination = point;
+                                      });
+                                    },
+                                    onPositionChanged: (camera, _) {
+                                      _pickerZoom = camera.zoom;
+                                    },
+                                  ),
+                                  children: [
+                                    TileLayer(
+                                      urlTemplate:
+                                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                                      userAgentPackageName:
+                                          'com.arista.material_tracker',
+                                    ),
+                                    MarkerLayer(
+                                      markers: [
+                                        Marker(
+                                          point: _selectedDestination,
+                                          width: 46,
+                                          height: 46,
+                                          alignment: Alignment.topCenter,
+                                          child: Icon(
+                                            Icons.location_pin,
+                                            color: Colors.red.shade700,
+                                            size: 44,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                                Positioned(
+                                  right: 8,
+                                  bottom: 8,
+                                  child: Column(
+                                    children: [
+                                      FloatingActionButton.small(
+                                        heroTag: 'picker_zoom_in',
+                                        backgroundColor: Colors.white,
+                                        foregroundColor:
+                                            const Color(0xFF1E3A5F),
+                                        onPressed: () {
+                                          final next = (_pickerZoom + 1)
+                                              .clamp(3.0, 18.0);
+                                          setState(() => _pickerZoom = next);
+                                          _pickerMapController.move(
+                                            _pickerMapController.camera.center,
+                                            next,
+                                          );
+                                        },
+                                        child: const Icon(Icons.add),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      FloatingActionButton.small(
+                                        heroTag: 'picker_zoom_out',
+                                        backgroundColor: Colors.white,
+                                        foregroundColor:
+                                            const Color(0xFF1E3A5F),
+                                        onPressed: () {
+                                          final next = (_pickerZoom - 1)
+                                              .clamp(3.0, 18.0);
+                                          setState(() => _pickerZoom = next);
+                                          _pickerMapController.move(
+                                            _pickerMapController.camera.center,
+                                            next,
+                                          );
+                                        },
+                                        child: const Icon(Icons.remove),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.blueGrey.shade50,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.flag_rounded,
+                                size: 16,
+                                color: Color(0xFF1E3A5F),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Koordinat Tujuan: '
+                                  '${_selectedDestination.latitude.toStringAsFixed(6)}, '
+                                  '${_selectedDestination.longitude.toStringAsFixed(6)}',
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
@@ -344,7 +581,7 @@ class _CreateDeliveryScreenState extends State<CreateDeliveryScreen> {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             const Text(
-                              '3. Daftar Material',
+                              '4. Daftar Material',
                               style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.bold,

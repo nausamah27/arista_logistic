@@ -145,6 +145,8 @@ class _LoginScreenState extends State<LoginScreen> {
               'projectName': 'Proyek Pembangunan Jembatan Arista',
               'projectAddress':
                   'Jl. Jenderal Sudirman Kav. 45, Jakarta Selatan',
+              'destinationLat': -6.224600,
+              'destinationLng': 106.809500,
               'materials': [
                 {'name': 'Semen Gresik 50kg', 'quantity': '80 Sak'},
                 {'name': 'Besi Beton Ulir 13mm', 'quantity': '50 Batang'},

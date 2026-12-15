@@ -87,9 +87,8 @@ class GpsTrackingService {
         distanceFilter: 0,
         intervalDuration: const Duration(seconds: 5),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
-          notificationTitle: 'Pengiriman Material Dalam Perjalanan',
-          notificationText:
-              'Live GPS Tracking aktif — lokasi armada dikirim setiap 5 detik.',
+          notificationTitle: 'Arista Live Tracking Aktif',
+          notificationText: 'Mengirim posisi armada ke pusat logistik...',
           enableWakeLock: true,
         ),
       );
@@ -182,6 +181,10 @@ class GpsTrackingService {
       'projectName': delivery.projectName,
       'latitude': position.latitude,
       'longitude': position.longitude,
+      if (delivery.destinationLat != null)
+        'destinationLat': delivery.destinationLat,
+      if (delivery.destinationLng != null)
+        'destinationLng': delivery.destinationLng,
       'status': status,
       'hasIssue': _hasActiveIssue,
       if (_hasActiveIssue && delivery.latestIssueType != null)
@@ -228,6 +231,10 @@ class GpsTrackingService {
       'deliveryId': delivery.id,
       'deliveryCode': delivery.deliveryCode,
       'projectName': delivery.projectName,
+      if (delivery.destinationLat != null)
+        'destinationLat': delivery.destinationLat,
+      if (delivery.destinationLng != null)
+        'destinationLng': delivery.destinationLng,
       'status': delivery.hasIssue ? 'Kendala' : DeliveryStatus.arrived,
       'hasIssue': delivery.hasIssue,
       'lastUpdated': FieldValue.serverTimestamp(),
@@ -277,6 +284,10 @@ class GpsTrackingService {
       'deliveryId': delivery.id,
       'deliveryCode': delivery.deliveryCode,
       'projectName': delivery.projectName,
+      if (delivery.destinationLat != null)
+        'destinationLat': delivery.destinationLat,
+      if (delivery.destinationLng != null)
+        'destinationLng': delivery.destinationLng,
       'status': 'Kendala',
       'hasIssue': true,
       'issueType': issueType,

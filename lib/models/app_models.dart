@@ -120,6 +120,8 @@ class DeliveryModel {
   final DateTime createdAt;
   final DateTime updatedAt;
   final DateTime? completedAt;
+  final double? destinationLat;
+  final double? destinationLng;
   final bool hasProof;
   final String? proofRecipientName;
 
@@ -145,6 +147,8 @@ class DeliveryModel {
     required this.createdAt,
     required this.updatedAt,
     this.completedAt,
+    this.destinationLat,
+    this.destinationLng,
     required this.hasProof,
     this.proofRecipientName,
   });
@@ -200,10 +204,14 @@ class DeliveryModel {
       createdAt: parseDate(data['createdAt']),
       updatedAt: parseDate(data['updatedAt']),
       completedAt: parseNullableDate(data['completedAt']),
+      destinationLat: (data['destinationLat'] as num?)?.toDouble(),
+      destinationLng: (data['destinationLng'] as num?)?.toDouble(),
       hasProof: (data['hasProof'] as bool?) ?? false,
       proofRecipientName: data['proofRecipientName'] as String?,
     );
   }
+
+  bool get hasDestination => destinationLat != null && destinationLng != null;
 
   String get materialsSummary {
     if (materials.isEmpty) return 'Tidak ada daftar material';
@@ -220,6 +228,8 @@ class ActiveDriverModel {
   final String projectName;
   final double latitude;
   final double longitude;
+  final double? destinationLat;
+  final double? destinationLng;
   final String status;
   final bool hasIssue;
   final String? issueType;
@@ -235,6 +245,8 @@ class ActiveDriverModel {
     required this.projectName,
     required this.latitude,
     required this.longitude,
+    this.destinationLat,
+    this.destinationLng,
     required this.status,
     required this.hasIssue,
     this.issueType,
@@ -264,6 +276,8 @@ class ActiveDriverModel {
       projectName: (data['projectName'] as String?) ?? '-',
       latitude: lat,
       longitude: lng,
+      destinationLat: (data['destinationLat'] as num?)?.toDouble(),
+      destinationLng: (data['destinationLng'] as num?)?.toDouble(),
       status: (data['status'] as String?) ?? 'offline',
       hasIssue: (data['hasIssue'] as bool?) ?? false,
       issueType: data['issueType'] as String?,
@@ -271,6 +285,8 @@ class ActiveDriverModel {
       lastUpdated: lastUpdated,
     );
   }
+
+  bool get hasDestination => destinationLat != null && destinationLng != null;
 }
 
 class DeliveryProofModel {

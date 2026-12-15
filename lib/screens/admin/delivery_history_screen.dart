@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:csv/csv.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../models/app_models.dart';
 
 class DeliveryHistoryScreen extends StatefulWidget {
@@ -14,6 +16,7 @@ class DeliveryHistoryScreen extends StatefulWidget {
 
 class _DeliveryHistoryScreenState extends State<DeliveryHistoryScreen> {
   String _selectedFilter = 'Semua';
+  bool _isExportingCsv = false;
 
   static const List<String> _filters = [
     'Semua',
@@ -36,6 +39,95 @@ class _DeliveryHistoryScreenState extends State<DeliveryHistoryScreen> {
       case DeliveryStatus.loading:
       default:
         return const Color(0xFF1E3A5F);
+    }
+  }
+
+  Future<void> _exportDeliveriesToCsv() async {
+    if (_isExportingCsv) return;
+    setState(() => _isExportingCsv = true);
+
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('deliveries')
+          .orderBy('createdAt', descending: true)
+          .get();
+
+      final deliveries =
+          snap.docs.map(DeliveryModel.fromFirestore).toList();
+
+      if (deliveries.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Belum ada data pengiriman untuk di-export.'),
+          ),
+        );
+        return;
+      }
+
+      final List<List<dynamic>> rows = [
+        [
+          'Tanggal',
+          'Nama Proyek',
+          'Alamat',
+          'Material',
+          'Nama Driver',
+          'Plat Nomor',
+          'Status',
+          'Penerima',
+          'Kendala',
+        ],
+        ...deliveries.map((d) {
+          final tanggal = DateFormat('dd/MM/yyyy HH:mm').format(d.createdAt);
+          final penerima = (d.proofRecipientName ?? '').isNotEmpty
+              ? d.proofRecipientName!
+              : d.recipientName;
+          final kendala = d.hasIssue
+              ? '${d.latestIssueType ?? "Kendala"}${(d.latestIssueNote ?? "").isNotEmpty ? ": ${d.latestIssueNote}" : ""}'
+              : 'Tidak Ada';
+
+          return [
+            tanggal,
+            d.projectName,
+            d.projectAddress,
+            d.materialsSummary,
+            d.driverName,
+            d.plateNumber,
+            d.status,
+            penerima,
+            kendala,
+          ];
+        }),
+      ];
+
+      final String csvString = const ListToCsvConverter().convert(rows);
+      final Uint8List csvBytes = Uint8List.fromList(utf8.encode(csvString));
+      final String dateTag = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
+      final String fileName = 'laporan_pengiriman_arista_$dateTag.csv';
+
+      final XFile csvFile = XFile.fromData(
+        csvBytes,
+        mimeType: 'text/csv',
+      );
+
+      await Share.shareXFiles(
+        [csvFile],
+        text: 'Laporan Pengiriman Material Arista Logistic ($dateTag)',
+        subject: 'Laporan Pengiriman Material Arista',
+        fileNameOverrides: [fileName],
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal export laporan CSV: $e'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isExportingCsv = false);
+      }
     }
   }
 
@@ -304,6 +396,62 @@ class _DeliveryHistoryScreenState extends State<DeliveryHistoryScreen> {
 
     return Column(
       children: [
+        // Bar Header + Tombol Export CSV
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Riwayat & Arsip Pengiriman',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: Color(0xFF1E3A5F),
+                      ),
+                    ),
+                    Text(
+                      'Unduh atau bagikan rekap seluruh pengiriman (.csv)',
+                      style: TextStyle(fontSize: 11.5, color: Colors.black54),
+                    ),
+                  ],
+                ),
+              ),
+              ElevatedButton.icon(
+                onPressed: _isExportingCsv ? null : _exportDeliveriesToCsv,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF0F766E),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                ),
+                icon: _isExportingCsv
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.download_rounded, size: 18),
+                label: Text(
+                  _isExportingCsv ? 'Memproses...' : 'Export CSV',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+
         // Banner Peringatan Kendala Aktif
         StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: unresolvedIssuesStream,
@@ -324,7 +472,7 @@ class _DeliveryHistoryScreenState extends State<DeliveryHistoryScreen> {
 
             return Container(
               width: double.infinity,
-              margin: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+              margin: const EdgeInsets.fromLTRB(14, 8, 14, 4),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: Colors.red.shade50,

@@ -1,11 +1,14 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:permission_handler/permission_handler.dart' as ph;
 import 'package:url_launcher/url_launcher.dart';
 import '../../models/app_models.dart';
 import '../../services/gps_tracking_service.dart';
+import '../../services/routing_service.dart';
 import 'pod_screen.dart';
 
 class DeliveryDetailScreen extends StatefulWidget {
@@ -23,8 +26,92 @@ class DeliveryDetailScreen extends StatefulWidget {
 }
 
 class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
+  final MapController _routeMapController = MapController();
+  final Distance _distanceCalc = const Distance();
+
   bool _isUpdating = false;
   GpsPermissionResult? _lastPermissionError;
+
+  Position? _previewPosition;
+  RouteResult? _routeResult;
+  LatLng? _lastRouteStart;
+  LatLng? _lastRouteDest;
+  bool _isFetchingRoute = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _initPreviewLocation();
+    GpsTrackingService.instance.lastPosition.addListener(_onGpsPositionChanged);
+  }
+
+  @override
+  void dispose() {
+    GpsTrackingService.instance.lastPosition
+        .removeListener(_onGpsPositionChanged);
+    super.dispose();
+  }
+
+  void _onGpsPositionChanged() {
+    final pos = GpsTrackingService.instance.lastPosition.value;
+    if (pos != null && _lastRouteDest != null) {
+      _refreshRouteIfNeeded(LatLng(pos.latitude, pos.longitude), _lastRouteDest!);
+    }
+  }
+
+  Future<void> _initPreviewLocation() async {
+    final existing = GpsTrackingService.instance.lastPosition.value;
+    if (existing != null) {
+      _previewPosition = existing;
+      return;
+    }
+
+    final perm = await GpsTrackingService.instance.checkAndRequestPermission();
+    if (!perm.granted) return;
+
+    try {
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
+      );
+      if (!mounted) return;
+      setState(() {
+        _previewPosition = pos;
+      });
+      if (_lastRouteDest != null) {
+        _refreshRouteIfNeeded(
+          LatLng(pos.latitude, pos.longitude),
+          _lastRouteDest!,
+        );
+      }
+    } catch (_) {}
+  }
+
+  void _refreshRouteIfNeeded(LatLng start, LatLng dest) {
+    final bool shouldFetch;
+    if (_routeResult == null || _lastRouteStart == null || _lastRouteDest == null) {
+      shouldFetch = true;
+    } else {
+      final movedStart = _distanceCalc.as(LengthUnit.Meter, _lastRouteStart!, start);
+      final movedDest = _distanceCalc.as(LengthUnit.Meter, _lastRouteDest!, dest);
+      shouldFetch = movedStart > 100 || movedDest > 20;
+    }
+
+    if (!shouldFetch || _isFetchingRoute) return;
+
+    _isFetchingRoute = true;
+    _lastRouteStart = start;
+    _lastRouteDest = dest;
+
+    RoutingService.fetchRoute(start, dest).then((result) {
+      _isFetchingRoute = false;
+      if (!mounted) return;
+      setState(() {
+        _routeResult = result;
+      });
+    });
+  }
 
   String _normalizeWhatsAppPhone(String raw) {
     final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
@@ -272,7 +359,8 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
     setState(() => _isUpdating = true);
     try {
       final firestore = FirebaseFirestore.instance;
-      final pos = GpsTrackingService.instance.lastPosition.value;
+      final pos =
+          GpsTrackingService.instance.lastPosition.value ?? _previewPosition;
 
       await firestore.collection('issue_reports').add({
         'deliveryId': delivery.id,
@@ -351,6 +439,25 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
           final delivery = DeliveryModel.fromFirestore(snapshot.data!);
           final currentStepIndex =
               DeliveryStatus.allSteps.indexOf(delivery.status);
+
+          final Position? activePos =
+              GpsTrackingService.instance.lastPosition.value ?? _previewPosition;
+
+          if (delivery.hasDestination) {
+            final dest =
+                LatLng(delivery.destinationLat!, delivery.destinationLng!);
+            _lastRouteDest = dest;
+            if (activePos != null) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) {
+                  _refreshRouteIfNeeded(
+                    LatLng(activePos.latitude, activePos.longitude),
+                    dest,
+                  );
+                }
+              });
+            }
+          }
 
           return SingleChildScrollView(
             padding: const EdgeInsets.all(16),
@@ -483,6 +590,180 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
                 ),
                 const SizedBox(height: 12),
 
+                // Kartu Peta Rute Tujuan & Estimasi Jarak/Waktu (OSRM)
+                if (delivery.hasDestination)
+                  ValueListenableBuilder<Position?>(
+                    valueListenable: GpsTrackingService.instance.lastPosition,
+                    builder: (context, livePos, _) {
+                      final currentPos = livePos ?? _previewPosition;
+                      final destPoint = LatLng(
+                        delivery.destinationLat!,
+                        delivery.destinationLng!,
+                      );
+                      final LatLng? driverPoint = currentPos != null
+                          ? LatLng(currentPos.latitude, currentPos.longitude)
+                          : null;
+
+                      final route = _routeResult;
+
+                      return Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.route_rounded,
+                                      color: Color(0xFF1E3A5F), size: 20),
+                                  const SizedBox(width: 8),
+                                  const Expanded(
+                                    child: Text(
+                                      'Rute Pengiriman & Estimasi Tiba',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14.5,
+                                        color: Color(0xFF1E3A5F),
+                                      ),
+                                    ),
+                                  ),
+                                  if (driverPoint != null)
+                                    IconButton(
+                                      tooltip: 'Pusatkan ke posisi saya',
+                                      icon: const Icon(Icons.my_location_rounded,
+                                          size: 20),
+                                      onPressed: () {
+                                        _routeMapController.move(
+                                            driverPoint, 14.0);
+                                      },
+                                    ),
+                                ],
+                              ),
+                              if (route != null) ...[
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    _EtaBadge(
+                                      icon: Icons.straighten_rounded,
+                                      label:
+                                          'Sisa Jarak: ${route.distanceKm.toStringAsFixed(1)} km',
+                                      color: Colors.blue.shade800,
+                                    ),
+                                    _EtaBadge(
+                                      icon: Icons.schedule_rounded,
+                                      label:
+                                          'Estimasi Tiba: ${route.durationMinutes} menit',
+                                      color: const Color(0xFF0F766E),
+                                    ),
+                                    if (route.isFallback)
+                                      _EtaBadge(
+                                        icon: Icons.signal_wifi_off_rounded,
+                                        label: 'Garis Lurus (Offline)',
+                                        color: Colors.orange.shade800,
+                                      ),
+                                  ],
+                                ),
+                              ] else
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    driverPoint == null
+                                        ? 'Menunggu sinyal GPS untuk menghitung jarak & rute...'
+                                        : 'Menghitung rute perjalanan...',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade600,
+                                    ),
+                                  ),
+                                ),
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                height: 220,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: FlutterMap(
+                                    mapController: _routeMapController,
+                                    options: MapOptions(
+                                      initialCenter: driverPoint ?? destPoint,
+                                      initialZoom: 13.0,
+                                    ),
+                                    children: [
+                                      TileLayer(
+                                        urlTemplate:
+                                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                                        userAgentPackageName:
+                                            'com.arista.material_tracker',
+                                      ),
+                                      if (route != null)
+                                        PolylineLayer(
+                                          polylines: [
+                                            Polyline(
+                                              points: route.points,
+                                              color: Colors.blue.shade700,
+                                              strokeWidth: 4.5,
+                                              pattern: route.isFallback
+                                                  ? StrokePattern.dashed(
+                                                      segments: const [
+                                                        12.0,
+                                                        8.0
+                                                      ],
+                                                    )
+                                                  : const StrokePattern.solid(),
+                                            ),
+                                          ],
+                                        ),
+                                      MarkerLayer(
+                                        markers: [
+                                          Marker(
+                                            point: destPoint,
+                                            width: 44,
+                                            height: 44,
+                                            alignment: Alignment.topCenter,
+                                            child: Icon(
+                                              Icons.flag_circle_rounded,
+                                              color: Colors.red.shade700,
+                                              size: 38,
+                                            ),
+                                          ),
+                                          if (driverPoint != null)
+                                            Marker(
+                                              point: driverPoint,
+                                              width: 42,
+                                              height: 42,
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.all(6),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.green.shade700,
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(
+                                                    color: Colors.white,
+                                                    width: 2.5,
+                                                  ),
+                                                ),
+                                                child: const Icon(
+                                                  Icons.local_shipping_rounded,
+                                                  color: Colors.white,
+                                                  size: 20,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                if (delivery.hasDestination) const SizedBox(height: 12),
+
                 // Kartu Status Live GPS Tracking
                 ValueListenableBuilder<bool>(
                   valueListenable: GpsTrackingService.instance.isTracking,
@@ -493,9 +774,8 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
                         final isOnTheWay =
                             delivery.status == DeliveryStatus.onTheWay;
                         return Card(
-                          color: isTracking
-                              ? Colors.green.shade50
-                              : Colors.white,
+                          color:
+                              isTracking ? Colors.green.shade50 : Colors.white,
                           child: Padding(
                             padding: const EdgeInsets.all(16),
                             child: Column(
@@ -515,7 +795,7 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
                                     Expanded(
                                       child: Text(
                                         isTracking
-                                            ? 'Live GPS Tracking Aktif (Setiap 5 Detik)'
+                                            ? 'Foreground GPS Aktif (Layar Terkunci Tetap Jalan)'
                                             : (isOnTheWay
                                                 ? 'Status Dalam Perjalanan (Stream GPS Belum Aktif)'
                                                 : 'Live GPS Tracking Nonaktif'),
@@ -811,6 +1091,45 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _EtaBadge extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  const _EtaBadge({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withOpacity(0.3)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
       ),
     );
   }
