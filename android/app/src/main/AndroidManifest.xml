@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Izin Internet untuk OpenStreetMap (flutter_map) dan Cloud Firestore -->
+    <!-- Izin Internet untuk OpenStreetMap (flutter_map), Firebase Auth, dan Cloud Firestore -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Izin Lokasi GPS Presisi Tinggi & Perkiraan -->
@@ -14,6 +14,9 @@
     <!-- Izin tambahan untuk notifikasi foreground service (Android 13+) dan wake lock -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Izin Kamera untuk foto bukti serah terima pengiriman (e-POD) -->
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <application
         android:label="Arista Material Tracker"
@@ -47,6 +50,15 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />
             <data android:mimeType="text/plain" />
+        </intent>
+        <!-- Izin query URL WhatsApp / Browser dan Telepon untuk url_launcher di Android 11+ -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+            <data android:scheme="tel" />
         </intent>
     </queries>
 </manifest>
