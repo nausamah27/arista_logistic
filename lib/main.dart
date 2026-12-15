@@ -22,11 +22,12 @@ Future<void> main() async {
     // (Project Settings -> Your apps -> Web / Android app config).
     await Firebase.initializeApp(
       options: const FirebaseOptions(
-        apiKey: 'GANTI_DENGAN_API_KEY_FIREBASE_ANDA',
-        appId: 'GANTI_DENGAN_APP_ID_FIREBASE_ANDA',
-        messagingSenderId: 'GANTI_DENGAN_MESSAGING_SENDER_ID_ANDA',
-        projectId: 'GANTI_DENGAN_PROJECT_ID_ANDA',
-        storageBucket: 'GANTI_DENGAN_PROJECT_ID_ANDA.appspot.com',
+        apiKey: "AIzaSyAcpwFHjn4KlOZuAZOxjTp9NibGsFnd790",
+        authDomain: "logistik-proyek-app.firebaseapp.com",
+        projectId: "logistik-proyek-app",
+        storageBucket: "logistik-proyek-app.firebasestorage.app",
+        messagingSenderId: "351311388849",
+        appId: "1:351311388849:web:abbd8adc662d288b2b0290",
       ),
     );
   } catch (e) {
